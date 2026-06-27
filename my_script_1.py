@@ -1,4 +1,6 @@
 import bpy
+import numpy as np
+import cv2
 
 from mathutils import Vector, Matrix
 from mathutils.geometry import intersect_line_line, intersect_line_plane
@@ -14,8 +16,9 @@ def place_empty(pos, name=None):
     marker.location = pos
     bpy.context.scene.collection.objects.link(marker)
 
-def mark_cam_pixel(x, y, f, cam_to_world_mat, cam_center):
+def mark_cam_pixel(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, res_y):
     cam_center = cam_to_world_mat.to_translation()
+    cam_center = cam_center.to_4d()
 
     image_center = Vector([0, 0, -f / 1000, 1])
     
@@ -34,16 +37,45 @@ def mark_cam_pixel(x, y, f, cam_to_world_mat, cam_center):
     
     #print(image_center)
     place_empty(image_center, "pixel")
+    output = np.zeros((res_y, res_x))
 
-    p0 = cam_center
-    p1 = image_center
-    direction = p1 - p0
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    scene = bpy.context.scene
+    print("PIXEL PITCH ", pixel_pitch)
 
-    result, location, normal, index, hit_obj, matrix = scene.ray_cast(
-        depsgraph, p0, direction
-    )
+    for y in range(res_y):
+        print(f"y={y}")
+        for x in range(res_x):
+            #print(f"x={x}")
+            p0 = cam_center
+            p1 = Vector([0.2, 0.2, -f / 1000, 1])
+            p1 = Vector([(x-res_x//2)*pixel_pitch, (y-res_y//2)*pixel_pitch, -f / 1000, 1])
+            
+            #print("p1: ", p1)
+
+            #p0 = cam_to_world_mat @ p0
+            p1 = cam_to_world_mat @ p1
+            p0 = p0.xyz / p0.w
+            p1 = p1.xyz / p1.w
+
+            #place_empty(p0, "p0")
+            #place_empty(p1, "p1")
+
+            direction = p1 - p0
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            scene = bpy.context.scene
+
+            result, location, normal, index, hit_obj, matrix = scene.ray_cast(
+                depsgraph, p0, direction
+            )
+            
+            if result:
+                dist = (location - p1).length
+                #draw_vector(p0.to_3d(), location.to_3d())
+                output[res_y-y-1][x] = dist
+            else:
+                output[res_y-y-1][x] = 0
+    
+    output = ((255 / (np.max(output) - np.min(output))) * (output - np.min(output)))
+    cv2.imwrite("output_image.jpg", output)
 
     print("RESULTS")
     print(result)
@@ -74,10 +106,12 @@ def main():
     scene = bpy.context.scene
     res_x = scene.render.resolution_x
     res_y = scene.render.resolution_y
-    sensor_width = cam_data.sensor_width
+    sensor_width = cam_data.sensor_width / 1000
     pixel_pitch = sensor_width / res_x
+
+    print("SENSOR WIDTH ", sensor_width)
     
-    mark_cam_pixel(0, 0, f, world_to_cam_mat, cam_center)
+    mark_cam_pixel(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
 
  
 def draw_vector(p0, p1):    
