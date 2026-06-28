@@ -7,20 +7,38 @@ from mathutils import Vector, Matrix
 from mathutils.geometry import intersect_line_line, intersect_line_plane
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from mathutils import interpolate
 #from WorldBVHTree import WorldBVHTree
 
 class WorldBVHTree:
-    def __init__(self, tree, object, depsgraph):
+    def __init__(self, tree, object, depsgraph, me=None):
         self.tree = tree
         self.object = object
         self.depsgraph = depsgraph
         self.inv_matrix = self.object.matrix_world.inverted()
         self.matrix_world = self.object.matrix_world
 
+        self.me = me
+
     @staticmethod
     def FromObject(object, depsgraph):
         tree = BVHTree.FromObject(object, depsgraph)
         return WorldBVHTree(tree, object, depsgraph)
+
+    @staticmethod
+    def TrianglesMan(object, depsgraph):
+        # https://share.google/aimode/CEfe0RXhhdi5IRsLJ
+        # idk how Google found this information
+
+        me = object.evaluated_get(depsgraph).to_mesh()
+        me.calc_loop_triangles()
+
+        vertices = [v.co for v in me.vertices]
+        triangles = [tri.vertices for tri in me.loop_triangles]
+
+        tree = BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
+
+        return WorldBVHTree(tree, object, depsgraph, me=me)
     
     def ray_cast(self, origin, direction, distance=sys.float_info.max):
         local_origin = self.inv_matrix @ origin
@@ -28,8 +46,16 @@ class WorldBVHTree:
         loc, norm, idx, dist = self.tree.ray_cast(local_origin, local_direction, distance)
         if loc:
             world_hit_loc = self.matrix_world @ loc
-        return world_hit_loc, norm, idx, dist
 
+        return world_hit_loc, norm, idx, dist
+    
+    def get_world_triangle(self, index):
+        triangle = self.me.loop_triangles[index]
+        vertices = [self.me.vertices[triangle.vertices[i]].co for i in range(3)]
+        #print(vertices)
+        for i in range(len(vertices)):
+            vertices[i] = self.matrix_world @ vertices[i]
+        return vertices
 
 def place_empty(pos, name=None):
     if name is None:
@@ -165,6 +191,7 @@ def bvh_tree_thing(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, re
     print("PIXEL PITCH ", pixel_pitch)
 
     bvh_trees = {}
+    intersected_points = []
 
     for y in range(res_y):
         print(f"y={y}")
@@ -194,9 +221,24 @@ def bvh_tree_thing(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, re
             
             if result:
                 if hit_obj not in bvh_trees:
-                    bvh_trees[hit_obj] = WorldBVHTree.FromObject(hit_obj, depsgraph)
+                    bvh_trees[hit_obj] = WorldBVHTree.TrianglesMan(hit_obj, depsgraph)
                 bvh = bvh_trees[hit_obj]
                 bvh_loc, bvh_nrm, tri_index, dist_bvh_from_orig = bvh.ray_cast(p0, direction)
+                print(bvh.me.loop_triangles[tri_index])
+                
+                verts = bvh.get_world_triangle(tri_index)
+                weights = interpolate.poly_3d_calc(verts, bvh_loc)
+
+                print(weights)
+
+                intersect_info = {
+                    "obj": hit_obj.name,
+                    "tri_index": tri_index,
+                    "weights": weights,
+                    "x": x,
+                    "y": y
+                }
+                intersected_points.append(intersect_info)
 
                 dist = (location - p1).length
                 dist_bvh = (bvh_loc - p1).length
