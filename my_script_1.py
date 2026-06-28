@@ -1,10 +1,35 @@
 import bpy
 import numpy as np
 import cv2
+import sys
 
 from mathutils import Vector, Matrix
 from mathutils.geometry import intersect_line_line, intersect_line_plane
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+#from WorldBVHTree import WorldBVHTree
+
+class WorldBVHTree:
+    def __init__(self, tree, object, depsgraph):
+        self.tree = tree
+        self.object = object
+        self.depsgraph = depsgraph
+        self.inv_matrix = self.object.matrix_world.inverted()
+        self.matrix_world = self.object.matrix_world
+
+    @staticmethod
+    def FromObject(object, depsgraph):
+        tree = BVHTree.FromObject(object, depsgraph)
+        return WorldBVHTree(tree, object, depsgraph)
+    
+    def ray_cast(self, origin, direction, distance=sys.float_info.max):
+        local_origin = self.inv_matrix @ origin
+        local_direction = self.inv_matrix.to_3x3() @ direction
+        loc, norm, idx, dist = self.tree.ray_cast(local_origin, local_direction, distance)
+        if loc:
+            world_hit_loc = self.matrix_world @ loc
+        return world_hit_loc, norm, idx, dist
+
 
 def place_empty(pos, name=None):
     if name is None:
@@ -111,9 +136,86 @@ def main():
 
     print("SENSOR WIDTH ", sensor_width)
     
-    mark_cam_pixel(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
+    #mark_cam_pixel(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
+    bvh_tree_thing(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
 
- 
+def bvh_tree_thing(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, res_y):
+    cam_center = cam_to_world_mat.to_translation()
+    cam_center = cam_center.to_4d()
+
+    image_center = Vector([0, 0, -f / 1000, 1])
+    
+    print("Image center before multiply")
+    print(image_center)
+    
+    print("Cam to world mat")
+    print(cam_to_world_mat)
+    
+    image_center = cam_to_world_mat @ image_center
+    
+    print("Image center after multiply")
+    print(image_center)
+    
+    image_center = image_center.xyz / image_center.w
+    
+    #print(image_center)
+    place_empty(image_center, "pixel")
+    output = np.zeros((res_y, res_x))
+
+    print("PIXEL PITCH ", pixel_pitch)
+
+    bvh_trees = {}
+
+    for y in range(res_y):
+        print(f"y={y}")
+        for x in range(res_x):
+            #print(f"x={x}")
+            p0 = cam_center
+            p1 = Vector([0.2, 0.2, -f / 1000, 1])
+            p1 = Vector([(x-res_x//2)*pixel_pitch, (y-res_y//2)*pixel_pitch, -f / 1000, 1])
+            
+            #print("p1: ", p1)
+
+            #p0 = cam_to_world_mat @ p0
+            p1 = cam_to_world_mat @ p1
+            p0 = p0.xyz / p0.w
+            p1 = p1.xyz / p1.w
+
+            #place_empty(p0, "p0")
+            #place_empty(p1, "p1")
+
+            direction = p1 - p0
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            scene = bpy.context.scene
+
+            result, location, normal, index, hit_obj, matrix = scene.ray_cast(
+                depsgraph, p0, direction
+            )
+            
+            if result:
+                if hit_obj not in bvh_trees:
+                    bvh_trees[hit_obj] = WorldBVHTree.FromObject(hit_obj, depsgraph)
+                bvh = bvh_trees[hit_obj]
+                bvh_loc, bvh_nrm, tri_index, dist_bvh_from_orig = bvh.ray_cast(p0, direction)
+
+                dist = (location - p1).length
+                dist_bvh = (bvh_loc - p1).length
+                #print(dist, dist_bvh, dist_bvh - dist)
+                output[res_y-y-1][x] = dist_bvh
+            else:
+                output[res_y-y-1][x] = 0
+    
+    output = ((255 / (np.max(output) - np.min(output))) * (output - np.min(output)))
+    cv2.imwrite("output_image.jpg", output)
+
+    print("RESULTS")
+    print(result)
+    print(location)
+    print(normal)
+    print(index)
+    print(hit_obj)
+    print(matrix)
+    
 def draw_vector(p0, p1):    
     mesh = bpy.data.meshes.new("RayMesh")
     mesh.from_pydata([p0, p1], [(0, 1)], [])   # 2 verts, 1 edge joining them, no faces
