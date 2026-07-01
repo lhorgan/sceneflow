@@ -10,6 +10,40 @@ from mathutils.bvhtree import BVHTree
 from mathutils import interpolate
 #from WorldBVHTree import WorldBVHTree
 
+# barycentric coordinates
+# https://share.google/aimode/4Bm9mILLIgaGsO6IV
+class TriangleQuery:
+    def __init__(self, depsgraph):
+        self.depsgraph = depsgraph
+        self.mes = {}
+        self.matrix_worlds = {}
+
+    def get_loc(self, object, index, weights):
+        if object not in self.mes:
+            me = object.evaluated_get(self.depsgraph).to_mesh()
+            me.calc_loop_triangles()
+            self.mes[object] = me
+            self.matrix_worlds[object] = object.matrix_world
+        else:
+            me = self.mes[object]
+
+        vertices = self.get_world_triangle(me, object, index)
+
+        target_loc = Vector((0, 0, 0))
+        for i in range(3):
+            target_loc += weights[i] * vertices[i]
+        
+        return target_loc
+    
+    def get_world_triangle(self, me, object, index):
+        triangle = me.loop_triangles[index]
+        vertices = [me.vertices[triangle.vertices[i]].co for i in range(3)]
+        matrix_world = self.matrix_worlds[object]
+        #print(vertices)
+        for i in range(len(vertices)):
+            vertices[i] = matrix_world @ vertices[i]
+        return vertices
+
 class WorldBVHTree:
     def __init__(self, tree, object, depsgraph, me=None):
         self.tree = tree
@@ -56,6 +90,23 @@ class WorldBVHTree:
         for i in range(len(vertices)):
             vertices[i] = self.matrix_world @ vertices[i]
         return vertices
+    
+def get_full_projection_matrix():
+    cam_obj = bpy.context.scene.camera
+    cam_data = cam_obj.data
+    f = 277.777777#cam_data.lens / 1000
+    K = Matrix((
+               (f, 0, 100, 0),
+               (0, f, 100, 0),
+               (0, 0, 1, 0)
+        ))
+
+    print("intrinsic matrix")
+    print(K)
+
+    P = cam_obj.matrix_world.inverted()
+    #P = Matrix([row for row in P[0:3]])
+    return K @ P
 
 def place_empty(pos, name=None):
     if name is None:
@@ -163,7 +214,7 @@ def main():
     print("SENSOR WIDTH ", sensor_width)
     
     #mark_cam_pixel(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
-    bvh_tree_thing(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
+    return bvh_tree_thing(0, 0, f, world_to_cam_mat, cam_center, pixel_pitch, res_x, res_y)
 
 def bvh_tree_thing(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, res_y):
     cam_center = cam_to_world_mat.to_translation()
@@ -224,12 +275,12 @@ def bvh_tree_thing(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, re
                     bvh_trees[hit_obj] = WorldBVHTree.TrianglesMan(hit_obj, depsgraph)
                 bvh = bvh_trees[hit_obj]
                 bvh_loc, bvh_nrm, tri_index, dist_bvh_from_orig = bvh.ray_cast(p0, direction)
-                print(bvh.me.loop_triangles[tri_index])
+                #print(bvh.me.loop_triangles[tri_index])
                 
                 verts = bvh.get_world_triangle(tri_index)
                 weights = interpolate.poly_3d_calc(verts, bvh_loc)
 
-                print(weights)
+                #print(weights)
 
                 intersect_info = {
                     "obj": hit_obj.name,
@@ -257,6 +308,7 @@ def bvh_tree_thing(x, y, f, cam_to_world_mat, cam_center, pixel_pitch, res_x, re
     print(index)
     print(hit_obj)
     print(matrix)
+    return intersected_points
     
 def draw_vector(p0, p1):    
     mesh = bpy.data.meshes.new("RayMesh")
@@ -266,5 +318,35 @@ def draw_vector(p0, p1):
     obj = bpy.data.objects.new("RayViz", mesh)
     bpy.context.collection.objects.link(obj)
    
-main()
+def main2(intersected_points):
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    triangle_query = TriangleQuery(depsgraph)
+
+    P = get_full_projection_matrix()
+    # print("THE FULL MATRIX")
+    # print(P)
+
+    flow = np.zeros((200, 200))
+
+    for intersect_info in intersected_points:
+        object = bpy.data.objects.get(intersect_info["obj"])
+        index = intersect_info["tri_index"]
+        weights = intersect_info["weights"]
+        loc = triangle_query.get_loc(object, index, weights)
+        loc_h = Vector((loc.x, loc.y, loc.z, 1.0))
+        proj = P @ loc_h
+        proj = proj.xy / proj.z
+
+        x = int(proj.x)
+        y = int(proj.y)
+
+        flow[y][200-x] = 255
+        #print(proj)
+        #print("LOC IS", loc)
+    cv2.imwrite("flow.jpg", flow)
+    print("LOC IS ", loc)
+
+
+intersected_points = main()
+main2(intersected_points)
 #draw_vector(Vector((0.0, 0.0, 0.0)), Vector((1.0, 2.0, 3.0)))
