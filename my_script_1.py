@@ -2,6 +2,7 @@ import bpy
 import numpy as np
 import cv2
 import sys
+import random
 
 from mathutils import Vector, Matrix
 from mathutils.geometry import intersect_line_line, intersect_line_plane
@@ -326,7 +327,7 @@ def main2(intersected_points):
     # print("THE FULL MATRIX")
     # print(P)
 
-    flow = np.zeros((200, 200))
+    flow = np.zeros((200, 200, 3))
 
     for intersect_info in intersected_points:
         object = bpy.data.objects.get(intersect_info["obj"])
@@ -337,16 +338,30 @@ def main2(intersected_points):
         proj = P @ loc_h
         proj = proj.xy / proj.z
 
+        x_start = intersect_info["x"]
+        y_start = intersect_info["y"]
+
         x = int(proj.x)
         y = int(proj.y)
 
-        flow[y][200-x] = 255
+        x = 200 - x - 1
+        y_start = 200 - y_start - 1
+
+        print(x_start, x, y_start, y)
+        
+        random_num = random.randint(0, 1000)
+
+        #flow[y][x] = 255
+        if random_num < 20:
+            cv2.arrowedLine(flow, (x_start, y_start), (x, y), (0, 255, 0), 1)
         #print(proj)
         #print("LOC IS", loc)
     cv2.imwrite("flow.jpg", flow)
     print("LOC IS ", loc)
 
 
+bpy.context.scene.frame_set(1)
 intersected_points = main()
+bpy.context.scene.frame_set(20)
 main2(intersected_points)
 #draw_vector(Vector((0.0, 0.0, 0.0)), Vector((1.0, 2.0, 3.0)))
